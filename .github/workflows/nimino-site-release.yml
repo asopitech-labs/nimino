@@ -177,6 +177,12 @@ jobs:
             .tmp/site-release/RELEASE-NOTES.txt \
             .tmp/site-release/assets/* --clobber
 
+      # Deleted only on success so a failed release can be re-run against
+      # the same host.
+      - name: Delete the host hand-over branch
+        if: success()
+        run: git push origin --delete "release-host/${GITHUB_RUN_ID}" || true
+
   publish-container:
     # The image ships the CLI, and the CLI downloads a host for its own
     # version, so it is only usable once the release it names exists. Publish
