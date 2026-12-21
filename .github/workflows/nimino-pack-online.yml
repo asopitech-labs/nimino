@@ -33,7 +33,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -143,11 +143,16 @@ jobs:
               > /workspace/.tmp/online-out/SHA256SUMS
           '
 
-      - name: Upload bundle, package, checksum, and SBOM
-        uses: actions/upload-artifact@v4
-        with:
-          name: nimino-online-${{ github.run_id }}-${{ inputs.target }}
-          path: |
-            .tmp/online-out/*
-            .tmp/online-bundle/nimino-sbom.cdx.json
-          if-no-files-found: error
+      # Artifact uploads are banned (owner order 2026-12-21). The bundle,
+      # package, checksum, and SBOM are delivered as a draft release
+      # instead; publish or delete the draft when it has been picked up.
+      - name: Deliver bundle, package, checksum, and SBOM as a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag="online-${GITHUB_RUN_ID}-${{ inputs.target }}"
+          gh release create "$tag" --draft --target "$GITHUB_SHA" \
+            --title "Nimino online build ${{ inputs.target }} (run ${GITHUB_RUN_ID})" \
+            --notes "Online build of ${{ inputs.url }} for ${{ inputs.target }} from workflow run ${GITHUB_RUN_ID}. Draft: publish or delete after pickup." \
+            .tmp/online-out/* .tmp/online-bundle/nimino-sbom.cdx.json
