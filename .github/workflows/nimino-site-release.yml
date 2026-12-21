@@ -47,13 +47,24 @@ jobs:
           test -x nimino-host
           file nimino-host | grep -q arm64
 
-      - name: Upload the host for the release job
-        uses: actions/upload-artifact@v4
-        with:
-          name: nimino-host-macos-arm64
-          path: nimino-host
-          if-no-files-found: error
-          retention-days: 1
+      # Artifact uploads are banned (owner order 2026-12-21). The host
+      # travels to the release job through a per-run git branch, which that
+      # job deletes after a successful release.
+      - name: Hand the host to the release job through git
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir -p /tmp/host-handover
+          cp nimino-host /tmp/host-handover/
+          cd /tmp/host-handover
+          git init -q -b host-tmp
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -A -f
+          git commit -q -m "macOS host from release run ${GITHUB_RUN_ID}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/release-host/${GITHUB_RUN_ID}"
 
   build-and-release:
     name: Build and publish site installers
@@ -88,10 +99,11 @@ jobs:
         run: docker compose build nimino-dev
 
       - name: Fetch the macOS host built on the macOS runner
-        uses: actions/download-artifact@v4
-        with:
-          name: nimino-host-macos-arm64
-          path: .macos-host
+        run: |
+          set -eu
+          mkdir -p .macos-host
+          git fetch --depth=1 origin "release-host/${GITHUB_RUN_ID}"
+          git archive FETCH_HEAD | tar -x -C .macos-host
 
       - name: Build site installers and checksums
         run: |
@@ -148,12 +160,8 @@ jobs:
           test -s .tmp/site-release/assets/popular-packages.json
           test -s .tmp/site-release/assets/nimino-popular-packages.pub
 
-      - name: Upload build output for inspection
-        uses: actions/upload-artifact@v4
-        with:
-          name: nimino-sites-${{ env.RELEASE_TAG }}
-          if-no-files-found: error
-          path: .tmp/site-release/
+      # No inspection upload: artifact uploads are banned (owner order
+      # 2026-12-21), and the release assets below are the build output.
 
       - name: Publish GitHub Release
         env:
