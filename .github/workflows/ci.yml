@@ -102,6 +102,8 @@ jobs:
     name: Cross builds and packaging
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -148,12 +150,26 @@ jobs:
           docker compose run --rm nimino-dev bash -lc \
             'export PATH=/opt/nim/bin:$PATH; bash tools/ci/run_nimble_task.sh buildPackWindowsSmokeArtifact'
 
-      - name: Upload the Windows GUI smoke bundle
-        uses: actions/upload-artifact@v4
-        with:
-          name: pack-windows-smoke-bundle
-          if-no-files-found: error
-          path: .tmp/pack-windows-smoke/
+      # Artifact uploads are banned (owner order 2026-12-21). The bundle
+      # travels to the windows-gui job through a per-run git branch, which
+      # that job deletes after a successful smoke. Fork pull requests have
+      # a read-only token and cannot push the branch, so the hand-off and
+      # the windows-gui job are skipped there.
+      - name: Hand the Windows GUI smoke bundle to the windows-gui job through git
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test -d .tmp/pack-windows-smoke
+          cd .tmp/pack-windows-smoke
+          git init -q -b smoke-tmp
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -A -f
+          git commit -q -m "pack-windows-smoke bundle from CI run ${GITHUB_RUN_ID}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+            "HEAD:refs/heads/ci-smoke/${GITHUB_RUN_ID}"
 
   packaging-formats:
     # AppImage and the archive/online flows run entirely in the development
@@ -249,25 +265,37 @@ jobs:
     name: Windows GUI smoke
     runs-on: windows-2025
     needs: cross-build
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 45
+    permissions:
+      contents: write
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
       # A Windows runner cannot run the Linux development image, so the bundle
-      # is cross-built by the Linux job and carried over as an artifact. It is
-      # self-contained: the host, the manifest, WebView2Loader.dll and
-      # pcre64.dll all travel with it.
-      - name: Download the cross-built Windows bundle
-        uses: actions/download-artifact@v4
-        with:
-          name: pack-windows-smoke-bundle
-          path: .tmp/pack-windows-smoke
+      # is cross-built by the Linux job and carried over through a per-run
+      # git branch. It is self-contained: the host, the manifest,
+      # WebView2Loader.dll and pcre64.dll all travel with it.
+      - name: Fetch the cross-built Windows bundle from git
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p .tmp/pack-windows-smoke
+          git fetch --depth=1 origin "ci-smoke/${GITHUB_RUN_ID}"
+          git archive FETCH_HEAD | tar -x -C .tmp/pack-windows-smoke
 
       - name: Launch the packaged application and verify it starts
         shell: pwsh
         run: |
           ./tools/ci/pack-windows-smoke.ps1 -BundleDirectory (Resolve-Path .tmp/pack-windows-smoke)
+
+      # Deleted only on success so a failed smoke can be re-run against the
+      # same bundle.
+      - name: Delete the smoke bundle branch
+        if: success()
+        shell: bash
+        run: git push origin --delete "ci-smoke/${GITHUB_RUN_ID}" || true
 
   macos:
     # Cocoa and WKWebView cannot be built in the Linux development image, so
